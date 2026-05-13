@@ -1,0 +1,401 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [pgcrypto]
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  BANNED
+}
+
+enum GameStatus {
+  DRAFT
+  PUBLISHED
+}
+
+enum GameKeyStatus {
+  AVAILABLE
+  SOLD
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
+enum PaymentProvider {
+  VNPAY
+  MOMO
+  STRIPE
+}
+
+enum TransactionStatus {
+  SUCCESS
+  FAILED
+}
+
+enum DiscountType {
+  PERCENT
+  FIXED
+}
+
+enum NotificationType {
+  WISHLIST_SALE
+  ACCOUNT_BANNED
+  ORDER_PAID
+  ORDER_FAILED
+  REVIEW_HIDDEN
+  REVIEW_VISIBLE
+  WISHLIST_OUT_OF_STOCK
+  WISHLIST_BACK_IN_STOCK
+  COUPON_EXPIRING_SOON
+  SYSTEM_BROADCAST
+}
+
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  emailVerified DateTime?
+
+  // Với OAuth, password có thể null; với Credentials thì lưu hash.
+  password String?
+  name     String?
+  image    String?
+
+  role   UserRole   @default(USER)
+  status UserStatus @default(ACTIVE)
+
+  /** Tuỳ chọn loại thông báo in-app + email (JSON). */
+  notificationPrefs Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  orders       Order[]
+  reviews      Review[]
+  helpfulReviewVotes ReviewHelpfulVote[]
+  cart         Cart?
+  wishlist     Wishlist[]
+  transactions Transaction[]
+
+  accounts Account[]
+  sessions Session[]
+
+  notifications Notification[]
+
+  @@index([email])
+}
+
+model Account {
+  id String @id @default(uuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  type              String
+  provider          String
+  providerAccountId String
+
+  refresh_token String?
+  access_token  String?
+  expires_at    Int?
+  token_type    String?
+  scope         String?
+  id_token      String?
+  session_state String?
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id String @id @default(uuid())
+
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model Game {
+  id   String @id @default(uuid())
+  slug String @unique
+
+  title         String
+  description   String?
+  price         Float
+  discountPrice Float?
+  coverUrl      String?
+
+  stock Int @default(0)
+
+  status GameStatus @default(DRAFT)
+  releaseAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  categories GameCategory[]
+  keys       GameKey[]
+  reviews    Review[]
+  ratingAgg  GameRatingAgg?
+  orderItems OrderItem[]
+  wishlist   Wishlist[]
+  cartItems  CartItem[]
+  notifications Notification[]
+
+  @@index([title])
+}
+
+model GameRatingAgg {
+  id String @id @default(uuid())
+
+  gameId String @unique
+  game   Game   @relation(fields: [gameId], references: [id], onDelete: Cascade)
+
+  avgRating    Float?
+  totalReviews Int     @default(0)
+  histogram    Json?
+
+  updatedAt DateTime @updatedAt
+
+  @@index([avgRating])
+  @@index([totalReviews])
+}
+
+model Category {
+  id   String @id @default(uuid())
+  name String
+  slug String @unique
+
+  parentId String?
+  parent   Category?  @relation("CategoryToCategory", fields: [parentId], references: [id])
+  children Category[] @relation("CategoryToCategory")
+
+  games GameCategory[]
+}
+
+model GameCategory {
+  gameId     String
+  categoryId String
+
+  game     Game     @relation(fields: [gameId], references: [id])
+  category Category @relation(fields: [categoryId], references: [id])
+
+  @@id([gameId, categoryId])
+}
+
+model GameKey {
+  id     String @id @default(uuid())
+  gameId String
+
+  key    String        @unique
+  status GameKeyStatus @default(AVAILABLE)
+
+  orderId String?
+
+  game  Game   @relation(fields: [gameId], references: [id])
+  order Order? @relation(fields: [orderId], references: [id])
+
+  createdAt DateTime @default(now())
+
+  @@index([gameId, status])
+}
+
+model Cart {
+  id     String @id @default(uuid())
+  userId String @unique
+
+  user User @relation(fields: [userId], references: [id])
+
+  items CartItem[]
+
+  updatedAt DateTime @updatedAt
+}
+
+model CartItem {
+  id String @id @default(uuid())
+
+  cartId String
+  gameId String
+
+  quantity Int
+  price    Float
+
+  cart Cart @relation(fields: [cartId], references: [id])
+  game Game @relation(fields: [gameId], references: [id])
+
+  @@unique([cartId, gameId])
+}
+
+model Order {
+  id     String @id @default(uuid())
+  userId String
+
+  subtotal       Float   @default(0)
+  discountAmount Float   @default(0)
+  couponCode     String?
+  totalPrice     Float
+
+  status          OrderStatus      @default(PENDING)
+  paymentMethod   PaymentProvider?
+  stripeSessionId String?          @unique
+  itemsSnapshot   Json?
+
+  createdAt DateTime  @default(now())
+  paidAt    DateTime?
+
+  user User @relation(fields: [userId], references: [id])
+
+  items       OrderItem[]
+  transaction Transaction?
+  gameKeys    GameKey[]
+}
+
+model OrderItem {
+  id String @id @default(uuid())
+
+  orderId String
+  gameId  String
+
+  title String
+  price Float
+
+  key String
+
+  order Order @relation(fields: [orderId], references: [id])
+  game  Game  @relation(fields: [gameId], references: [id])
+}
+
+model Transaction {
+  id String @id @default(uuid())
+
+  orderId String @unique
+  userId  String
+
+  provider      PaymentProvider
+  transactionId String
+
+  amount Float
+  status TransactionStatus
+
+  rawResponse Json?
+
+  createdAt DateTime @default(now())
+
+  order Order @relation(fields: [orderId], references: [id])
+  user  User  @relation(fields: [userId], references: [id])
+}
+
+model Review {
+  id String @id @default(uuid())
+
+  userId String
+  gameId String
+
+  rating  Int
+  content  String?
+  isHidden Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id])
+  game Game @relation(fields: [gameId], references: [id])
+  helpfulVotes ReviewHelpfulVote[]
+
+  @@unique([userId, gameId])
+  @@index([gameId, createdAt])
+  @@index([userId, createdAt])
+}
+
+model ReviewHelpfulVote {
+  id String @id @default(uuid())
+
+  reviewId String
+  userId   String
+
+  review Review @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([reviewId, userId])
+  @@index([reviewId])
+  @@index([userId])
+}
+
+model Wishlist {
+  id String @id @default(uuid())
+
+  userId String
+  gameId String
+
+  user User @relation(fields: [userId], references: [id])
+  game Game @relation(fields: [gameId], references: [id])
+
+  @@unique([userId, gameId])
+}
+
+model Notification {
+  id     String @id @default(uuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  type NotificationType
+  title  String
+  body   String?
+
+  readAt DateTime?
+
+  gameId String?
+  game   Game?   @relation(fields: [gameId], references: [id], onDelete: SetNull)
+
+  metadata Json?
+
+  dedupeKey String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, readAt])
+  @@unique([dedupeKey])
+}
+
+model Coupon {
+  id   String @id @default(uuid())
+  code String @unique
+
+  discountType  DiscountType
+  discountValue Float
+
+  maxUsage  Int
+  usedCount Int @default(0)
+
+  expireAt DateTime
+
+  createdAt DateTime @default(now())
+}
